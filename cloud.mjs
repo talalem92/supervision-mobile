@@ -3590,7 +3590,7 @@ async function cloudOnce(options) {
 		f.modified
 	].join("|")).sort();
 	const version = MINE + await sha256Hex(JSON.stringify([
-		1,
+		2,
 		day,
 		marks
 	]));
@@ -3604,7 +3604,7 @@ async function cloudOnce(options) {
 	const last = unpackSnapshot(await open(held.body, key));
 	const book = writeInputs({
 		settings: last.settings,
-		logsFolder: "link",
+		logsFolder: options.address(),
 		directory: last.directory,
 		ratings: last.ratings,
 		actions: last.actions,
@@ -3641,6 +3641,7 @@ var SharedFolderSource = class {
 	fetchLike;
 	cookies = /* @__PURE__ */ new Map();
 	site = "";
+	place = "";
 	constructor(link, fetchLike = (url, init) => fetch(url, init)) {
 		this.link = link;
 		this.fetchLike = fetchLike;
@@ -3682,6 +3683,7 @@ var SharedFolderSource = class {
 		if (id === null) throw new Error("The link did not open the folder.");
 		await this.get(url, "the folder page");
 		this.site = new URL(url).origin + id.split("/").slice(0, 3).join("/");
+		this.place = new URL(url).origin + id;
 		const folder = encodeURIComponent(id.replace(/'/g, "''"));
 		const reply = await this.get(this.site + "/_api/web/GetFolderByServerRelativePath(decodedurl='" + folder + "')/Files?$select=Name,Length,TimeLastModified,UniqueId&$top=1000", "the list", "application/json;odata=nometadata");
 		if (reply.status !== 200) throw new Error("The folder could not be listed (" + reply.status + ").");
@@ -3697,6 +3699,10 @@ var SharedFolderSource = class {
 				etag: modified + "|" + f.Length
 			};
 		});
+	}
+	/** The plain address of the folder, once it has been listed. */
+	address() {
+		return this.place;
 	}
 	async download(file) {
 		const reply = await this.get(this.site + "/_api/web/GetFileById('" + file.id + "')/$value", "a file");
@@ -3729,8 +3735,10 @@ async function main() {
 		if (reply === null || !reply.ok) throw new Error("The server answered " + (reply === null ? "nothing" : reply.status) + ".");
 		return reply.json();
 	};
+	const logs = new SharedFolderSource(secret.link);
 	return cloudOnce({
-		logs: new SharedFolderSource(secret.link),
+		logs,
+		address: () => logs.address(),
 		key: reader.data,
 		now: () => /* @__PURE__ */ new Date(),
 		held: async (known) => await call("get_snapshot", {
