@@ -2,8 +2,6 @@
 # public: the program prints one plain sentence, never a name, a link or a code.
 name: Sync
 on:
-  schedule:
-    - cron: '4-59/10 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
