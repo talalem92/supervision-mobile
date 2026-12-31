@@ -1,0 +1,21 @@
+# Sends the sealed figures to the phone page when the computer is off. The log of a run is
+# public: the program prints one plain sentence, never a name, a link or a code.
+name: Sync
+on:
+  schedule:
+    - cron: '3-59/10 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: node cloud.mjs
+        env:
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
