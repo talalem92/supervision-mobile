@@ -1135,6 +1135,7 @@ function trimForMobile(data) {
 		web: data.web,
 		handovers: data.handovers,
 		locked: data.locked,
+		completed: data.completed,
 		warnings: data.warnings.filter((warning) => warning.kind !== "inputs"),
 		mode: data.mode
 	};
@@ -1210,15 +1211,15 @@ var DEFAULT_WEB_SETTINGS = {
 	sEvalStart: 46327
 };
 // src/core/transform/mvalue.ts
-var MS_PER_DAY$1 = 864e5;
-var EXCEL_EPOCH_UTC$1 = Date.UTC(1899, 11, 30);
+var MS_PER_DAY$2 = 864e5;
+var EXCEL_EPOCH_UTC$2 = Date.UTC(1899, 11, 30);
 /** Day serial -> "yyyy-MM-dd" (Date.ToText(d, "yyyy-MM-dd")). */
 function serialToIsoDate(serial) {
-	return new Date(EXCEL_EPOCH_UTC$1 + Math.floor(serial) * MS_PER_DAY$1).toISOString().slice(0, 10);
+	return new Date(EXCEL_EPOCH_UTC$2 + Math.floor(serial) * MS_PER_DAY$2).toISOString().slice(0, 10);
 }
 /** Calendar date -> day serial. */
 function dateToSerial(year, month, day) {
-	return Math.round((Date.UTC(year, month - 1, day) - EXCEL_EPOCH_UTC$1) / MS_PER_DAY$1);
+	return Math.round((Date.UTC(year, month - 1, day) - EXCEL_EPOCH_UTC$2) / MS_PER_DAY$2);
 }
 /** Text.From(number): general format with at most 15 significant digits. */
 function numberToText(n) {
@@ -1229,7 +1230,7 @@ function numberToText(n) {
 }
 /** Text.From of a date-formatted cell (the workbook reader yields a date-time; en-US text). */
 function dateCellToText(serial) {
-	const d = new Date(EXCEL_EPOCH_UTC$1 + Math.round(serial * MS_PER_DAY$1));
+	const d = new Date(EXCEL_EPOCH_UTC$2 + Math.round(serial * MS_PER_DAY$2));
 	const date = d.getUTCMonth() + 1 + "/" + d.getUTCDate() + "/" + d.getUTCFullYear();
 	const h = d.getUTCHours();
 	const pad = (v) => v < 10 ? "0" + v : String(v);
@@ -1471,6 +1472,17 @@ var HANDOVERS_COLUMNS = [
 	"Engineer",
 	"From",
 	"To"
+];
+/**
+* Completed (Tareq, 1/1/2027): the projects that were finished and handed over, each with the day.
+* An optional table too. It is not the Handovers table, which is for a project passing from one
+* engineer to another.
+*/
+var COMPLETED_TABLE = "InCompleted";
+var COMPLETED_COLUMNS = [
+	"Project",
+	"Handed over on",
+	"Note"
 ];
 var LOCKED_TABLE = "InLocked";
 var LOCKED_COLUMNS = [
@@ -1760,6 +1772,7 @@ function readInputs(book) {
 	}
 	const handovers = readHandovers(book, problems);
 	const locked = readLocked(book, problems);
+	const completed = readCompleted(book, problems);
 	return {
 		settings: values,
 		logsFolder,
@@ -1770,12 +1783,13 @@ function readInputs(book) {
 		web,
 		handovers,
 		locked,
+		completed,
 		problems
 	};
 }
 /** 1 January 2020: a date setting before it is taken as a slip. */
 var EARLIEST_DATE = dateToSerial(2020, 1, 1);
-var MONTHS = [
+var MONTHS$1 = [
 	"January",
 	"February",
 	"March",
@@ -1791,7 +1805,7 @@ var MONTHS = [
 ];
 var monthYear = (serial) => {
 	const iso = serialToIsoDate(Math.floor(serial));
-	return MONTHS[Number(iso.slice(5, 7)) - 1] + " " + iso.slice(0, 4);
+	return MONTHS$1[Number(iso.slice(5, 7)) - 1] + " " + iso.slice(0, 4);
 };
 /** One of the seven web settings: the rules of the Excel settings apply (a share typed as 40 is 40%). */
 function readWebSetting(key, value, web, problems) {
@@ -1846,6 +1860,44 @@ function readHandovers(book, problems) {
 		if (a.to !== null && b.from !== null && a.to < b.from || b.to !== null && a.from !== null && b.to < a.from) continue;
 		told[norm(a.project)] = true;
 		problems.push("Handovers sheet: two rows of " + a.project + " overlap in time; the first one counts for the days they share");
+	}
+	return kept;
+}
+/**
+* Completed: a row that cannot be applied is noted and left out; of two rows of one project the
+* first counts. Whether a log is for the project is looked at against the logs (check.ts).
+*/
+function readCompleted(book, problems) {
+	const table = book.readTable(COMPLETED_TABLE);
+	if (!table) return [];
+	const missing = missingColumns(table, COMPLETED_COLUMNS);
+	if (missing.length > 0) problems.push("Table InCompleted has no column " + missing.join(", "));
+	const cell = reader(table);
+	const kept = [];
+	const told = Object.create(null);
+	for (const row of table.rows) {
+		const project = toText(cell(row, "Project"));
+		const on = toDate(cell(row, "Handed over on"));
+		if (project === "" && on === null) continue;
+		if (project === "") {
+			problems.push("Completed sheet: a row has a day and no project, so it is not applied");
+			continue;
+		}
+		if (on === null) {
+			problems.push("Completed sheet: " + project + " has no day it was handed over, so the row is not applied");
+			continue;
+		}
+		const first = kept.find((k) => norm(k.project) === norm(project));
+		if (first) {
+			if (!told[norm(project)]) problems.push("Completed sheet: " + first.project + " is written twice; the first row counts");
+			told[norm(project)] = true;
+			continue;
+		}
+		kept.push({
+			project,
+			on,
+			note: toText(cell(row, "Note"))
+		});
 	}
 	return kept;
 }
@@ -1906,6 +1958,8 @@ var GUIDE = [
 	["CONTACTS: one row per project, with the e-mail address of the office and of the client. Remind writes to them about a submittal the engineer marked as sent to the office or the client. An empty address opens the message with no recipient.", "ورقة Contacts: صف لكل مشروع فيه بريد المكتب وبريد العميل. زر Remind يكتب لهما عن المعاملة التي وسمها المهندس «أُرسلت للمكتب أو العميل». الخانة الفارغة تفتح الرسالة بلا عنوان."],
 	["", ""],
 	["HANDOVERS: when a project passes from one engineer to another, one row per engineer: Project, Engineer, From, To. Every day counts for the engineer who was responsible that day. Leave From empty for “from the start”, To empty for “until today”. The project and the engineer are picked from lists.", "ورقة Handovers: عند انتقال مشروع من مهندس إلى آخر، صف لكل مهندس: Project و Engineer و From و To. كل يوم يُحسب للمهندس الذي كان مسؤولاً فيه. اترك From فارغة لـ «منذ البداية» و To فارغة لـ «حتى اليوم». المشروع والمهندس يُختاران من قائمة."],
+	["", ""],
+	["COMPLETED: when a project is finished and handed over, one row: Project and the day it was handed over (a note is optional). From that day the dashboard lists it under \"Completed and handed over\" on the Projects page and no longer counts it among the current projects. Nothing more is asked of its engineer, and what he did before that day stays in his evaluation. This is not the Handovers sheet, which is for a project passing from one engineer to another.", "ورقة Completed: عند انتهاء مشروع وتسليمه، صف واحد: المشروع وتاريخ التسليم (والملاحظة اختيارية). من ذلك التاريخ يعرضه الداش بورد في قسم «Completed and handed over» في صفحة Projects ولا يحسبه مع المشاريع الجارية. لا يُطلب من مهندسه شيء بعده، وما فعله قبله يبقى في تقييمه. هذه ليست ورقة Handovers، فتلك لانتقال مشروع من مهندس لآخر."],
 	["", ""],
 	["LOCKED: the approved figures of a month. They are written by \"Lock month\" on the Engineers page of the dashboard, into a copy of this file that you put in place of it. Once a month is locked the dashboard shows these figures for it, whatever the logs say later. The rows are not edited by hand.", "ورقة Locked: الأرقام المعتمدة لشهر. يكتبها زر «Lock month» في صفحة Engineers في الداش بورد، في نسخة من هذا الملف تضعها مكانه. بعد إقفال الشهر يعرض الداش بورد هذه الأرقام له مهما تغيّرت السجلات بعدها. لا تُعدَّل صفوفها باليد."],
 	["", ""],
@@ -2289,6 +2343,47 @@ function writeInputs(data) {
 				},
 				date(2, "The first day he was responsible. Leave empty for from the start of the project."),
 				date(3, "The last day he was responsible. Leave empty for until today.")
+			]
+		},
+		{
+			name: "Completed",
+			table: COMPLETED_TABLE,
+			columns: [
+				{
+					name: "Project",
+					kind: "text",
+					width: 40
+				},
+				{
+					name: "Handed over on",
+					kind: "date",
+					width: 18
+				},
+				{
+					name: "Note",
+					kind: "text",
+					width: 50
+				}
+			],
+			rows: (data.completed ?? []).map((c) => [
+				c.project,
+				c.on,
+				c.note
+			]),
+			validations: [
+				{
+					column: 0,
+					rule: { listFormula: "INDIRECT(\"InContacts[Project]\")" },
+					prompt: "Pick the project that was completed and handed over (the names of the Contacts sheet).",
+					error: "This name is not in the Contacts sheet. Keep it only if it is written exactly as in the dashboard.",
+					soft: true
+				},
+				date(1, "The day the project was handed over: the last day its engineer answers for it."),
+				{
+					column: 2,
+					rule: { any: true },
+					prompt: "Optional: a few words shown beside the project, such as who it was handed over to."
+				}
 			]
 		}
 	];
@@ -3190,6 +3285,145 @@ function sortUnified(rows) {
 		key: sortKey(row)
 	})).sort((a, b) => compareOrdinal(a.key, b.key)).map((entry) => entry.row);
 }
+// src/core/engine/excelFns.ts
+var MS_PER_DAY$1 = 864e5;
+var EXCEL_EPOCH_UTC$1 = Date.UTC(1899, 11, 30);
+/** Key for comparing text the way Excel does (=, MATCH, COUNTIF ignore case). */
+function ci(text) {
+	return text.toLowerCase();
+}
+function serialToDate(serial) {
+	return new Date(EXCEL_EPOCH_UTC$1 + Math.round(serial * MS_PER_DAY$1));
+}
+var DAYS = [
+	"Sun",
+	"Mon",
+	"Tue",
+	"Wed",
+	"Thu",
+	"Fri",
+	"Sat"
+];
+var MONTHS = [
+	"January",
+	"February",
+	"March",
+	"April",
+	"May",
+	"June",
+	"July",
+	"August",
+	"September",
+	"October",
+	"November",
+	"December"
+];
+var two = (n) => n < 10 ? "0" + n : String(n);
+/** TEXT(serial, format) for date formats: ddd, dd, mmm, mmmm, yyyy, hh, mm (minutes after hh). */
+function textDate(serial, format) {
+	const d = serialToDate(serial);
+	let afterHour = false;
+	return format.replace(/dddd|ddd|dd|mmmm|mmm|mm|yyyy|hh/g, (token) => {
+		switch (token) {
+			case "ddd": return DAYS[d.getUTCDay()];
+			case "dd": return two(d.getUTCDate());
+			case "mmmm": return MONTHS[d.getUTCMonth()];
+			case "mmm": return MONTHS[d.getUTCMonth()].slice(0, 3);
+			case "yyyy": return String(d.getUTCFullYear());
+			case "hh":
+				afterHour = true;
+				return two(d.getUTCHours());
+			case "mm": return afterHour ? two(d.getUTCMinutes()) : two(d.getUTCMonth() + 1);
+			default: return token;
+		}
+	});
+}
+// src/core/engine/completed.ts
+/** Names and keys compare without case and without outer spaces. */
+var key = (text) => ci(text.trim());
+var text$1 = (value) => typeof value === "string" ? value : value === null || value === void 0 ? "" : String(value);
+/** "29 Dec 2026". */
+var fullDay = (day) => String(Number(textDate(day, "dd"))) + " " + textDate(day, "mmm yyyy");
+/**
+* What becomes of each row of the Completed sheet, in its order.
+*
+* A row is not taken when no log is for it, when earlier rows already took every log it names
+* (the first row counts, whichever way the project is spelled), or when its day is too early:
+* most of the entries of its logs were received after it. Such a day is a slip (2025 typed for
+* 2026), and taking it would take the project away from its engineer for the months he worked on
+* it. One stray old entry in the log (2006 typed for 2026) does not change that verdict, which
+* is why the entries are counted and not only the earliest one looked at.
+*/
+function completedFates(rows, completed) {
+	if (!completed || completed.length === 0) return [];
+	const logs = /* @__PURE__ */ new Map();
+	const byName = /* @__PURE__ */ new Map();
+	const received = /* @__PURE__ */ new Map();
+	for (const r of rows) {
+		const k = key(text$1(r["Project Key"]));
+		if (k === "") continue;
+		if (r.Record === "Project") {
+			if (logs.has(k)) continue;
+			const log = {
+				key: k,
+				name: text$1(r.Project)
+			};
+			logs.set(k, log);
+			const same = byName.get(key(log.name));
+			if (same) same.push(log);
+			else byName.set(key(log.name), [log]);
+		} else if (r.Record === "Submittal" || r.Record === "Weekly") {
+			const day = r["Received Date"];
+			if (typeof day !== "number" || !Number.isFinite(day)) continue;
+			const list = received.get(k);
+			if (list) list.push(Math.floor(day));
+			else received.set(k, [Math.floor(day)]);
+		}
+	}
+	const namedBy = (project) => {
+		const k = key(project);
+		const same = byName.get(k);
+		if (same) return same;
+		const one = logs.get(k) ?? logs.get(k + ".xlsx");
+		return one ? [one] : [];
+	};
+	const taken = /* @__PURE__ */ new Set();
+	return completed.map((row) => {
+		const named = namedBy(row.project);
+		const free = named.filter((log) => !taken.has(log.key));
+		const day = typeof row.on === "number" && Number.isFinite(row.on) ? Math.floor(row.on) : null;
+		let entries = 0;
+		let entriesAfter = 0;
+		for (const log of free) for (const d of received.get(log.key) ?? []) {
+			entries++;
+			if (day !== null && d > day) entriesAfter++;
+		}
+		const reason = day === null ? "no day" : named.length === 0 ? "no log" : free.length === 0 ? "repeated" : entriesAfter * 2 > entries ? "too early" : null;
+		if (reason === null) for (const log of free) taken.add(log.key);
+		return {
+			row,
+			named,
+			logs: free,
+			entries,
+			entriesAfter,
+			applied: reason === null,
+			reason
+		};
+	});
+}
+/** The logs that are handed over, by key in lower case, whether the day has come or not. */
+function handedOverByKey(rows, completed) {
+	const out = /* @__PURE__ */ new Map();
+	for (const fate of completedFates(rows, completed)) {
+		if (!fate.applied) continue;
+		for (const log of fate.logs) out.set(log.key, {
+			name: log.name,
+			on: Math.floor(fate.row.on),
+			note: fate.row.note.trim()
+		});
+	}
+	return out;
+}
 // src/core/inputs/check.ts
 var lower$1 = (text) => text.trim().toLowerCase();
 /**
@@ -3239,6 +3473,20 @@ function checkInputsAgainstLogs(inputs, rows, asOf) {
 	}
 	if (lostProjects.length > 0) notes.push("Handovers sheet: no log is for " + lostProjects.join(", ") + ", so the row is not applied (check the spelling)");
 	if (lostEngineers.length > 0) notes.push("Handovers sheet: " + lostEngineers.join(", ") + (lostEngineers.length === 1 ? " is" : " are") + " not on the Engineers sheet");
+	const noLog = [];
+	for (const fate of completedFates(rows, inputs.completed)) {
+		const typed = fate.row.project.trim();
+		const name = fate.named.length > 0 ? fate.named[0].name : typed;
+		const entries = (n) => n === 1 ? "1 entry" : String(n) + " entries";
+		if (fate.reason === "no log") {
+			if (noLog.indexOf(typed) === -1) noLog.push(typed);
+		} else if (fate.reason === "repeated") notes.push("Completed sheet: " + name + " is written twice (the second time as \"" + typed + "\"); the first row counts");
+		else if (fate.reason === "too early") {
+			const share = fate.entriesAfter === fate.entries ? "every entry" : String(fate.entriesAfter) + " of the " + String(fate.entries) + " entries";
+			notes.push("Completed sheet: " + name + " is written as handed over on " + fullDay(fate.row.on) + ", before " + share + " of its log, so the row is not applied (check the date)");
+		} else if (fate.entriesAfter > 0) notes.push("Completed sheet: " + entries(fate.entriesAfter) + " of the log of " + name + (fate.entriesAfter === 1 ? " was" : " were") + " received after " + fullDay(fate.row.on) + ", the day it was handed over, and " + (fate.entriesAfter === 1 ? "is" : "are") + " counted for nobody (check the date)");
+	}
+	if (noLog.length > 0) notes.push("Completed sheet: no log is for " + noLog.join(", ") + ", so the row is not applied (check the spelling)");
 	return notes;
 }
 // src/core/inputs/lock.ts
@@ -3254,6 +3502,7 @@ function lockInputs(inputs, rows) {
 		contacts: inputs.contacts,
 		web: inputs.web,
 		handovers: inputs.handovers,
+		completed: inputs.completed,
 		locked: kept.concat(rows)
 	});
 }
@@ -3298,7 +3547,13 @@ function prepareInputs(inputs, rows, asOf) {
 	const month = firstOfMonth(asOf);
 	const hasRow = Object.create(null);
 	for (const rating of inputs.ratings) if (rating.month === month) hasRow[lower(rating.engineer)] = true;
-	const ahead = engineers.filter((name) => !hasRow[lower(name)]).map((engineer) => ({
+	const handedOver = handedOverByKey(rows, inputs.completed);
+	const holding = Object.create(null);
+	for (const row of projectRows) {
+		const done = handedOver.get(lower(text(row["Project Key"])).trim());
+		if (done === void 0 || done.on >= month) holding[lower(text(row.Engineer))] = true;
+	}
+	const ahead = engineers.filter((name) => holding[lower(name)] && !hasRow[lower(name)]).map((engineer) => ({
 		month,
 		engineer,
 		reviewQuality: null,
@@ -3318,7 +3573,8 @@ function prepareInputs(inputs, rows, asOf) {
 			contacts,
 			web: inputs.web,
 			handovers: inputs.handovers,
-			locked: inputs.locked
+			locked: inputs.locked,
+			completed: inputs.completed
 		}),
 		newEngineers,
 		preparedRows: ahead.length,
@@ -3569,6 +3825,7 @@ var LiveDashboardSource = class {
 			web: inputs.web,
 			handovers: inputs.handovers,
 			locked: inputs.locked,
+			completed: inputs.completed,
 			warnings,
 			mode: "live"
 		};
@@ -3611,7 +3868,8 @@ async function cloudOnce(options) {
 		contacts: last.contacts,
 		web: last.web,
 		handovers: last.handovers,
-		locked: last.locked
+		locked: last.locked,
+		completed: last.completed
 	});
 	const data = await new LiveDashboardSource({
 		inputs: {
